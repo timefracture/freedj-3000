@@ -1,3 +1,4 @@
+// Modified by TimeFracture for MicroDeck on 2027-01-01: quantized SYNC acquisition.
 //! ProDJ Link: listener, sender, tempo-master handoff, and SYNC follow.
 //!
 //! Testing without a second deck: docs/reference/link-test-harness.md
@@ -148,6 +149,7 @@ pub struct LinkState {
     /// keeps it there (as a CDJ does) instead of pulling back to 0. SHIFT
     /// GRID folds it into the beat grid. Cleared when SYNC goes off.
     pub sync_offset:   AtomicU32,
+    pub snap_quantum: AtomicU32,
     /// Until when (ms since `epoch`) the jog is nudging a synced deck; SYNC
     /// leaves the phase alone meanwhile and measures the new offset after.
     pub jog_nudge_ms:  AtomicU64,
@@ -206,6 +208,26 @@ const SYNC_KI: f64 = 0.03;
 const SYNC_KP_FAR: f64 = 0.5;
 /// The trim's reach: 0.2 % is 2000 ppm, far beyond any two clocks.
 const TRIM_MAX: f64 = 0.002;
+
+// Keep the nearest subdivision locked, then let the usual drift loop take over.
+fn magnetic_pull(frac: f64, step: f64, remaining: f64, tempo: f32) -> (f64, f32) {
+    let target = phase_err((frac / step).round() * step, 0.0);
+    let delta = -phase_err(frac, target) / remaining;
+    (target, (delta as f32 * tempo).clamp(-0.25 * tempo, 0.25 * tempo))
+}
+
+#[cfg(test)]
+#[test]
+fn sync_snaps_to_quantized_beat() {
+    for step in [1.0,0.5,0.25,0.125] {
+        let (target, speed) = magnetic_pull(1.0 - 0.04, step, 0.5, 1.0);
+        assert!(phase_err(0.96 + speed as f64 * 0.5, target).abs() < 1e-6);
+        assert!(speed > 0.0);
+    }
+    assert_eq!(magnetic_pull(0.49,0.5,1.0,1.0).0,-0.5);
+    assert_eq!(magnetic_pull(0.49,1.0,1.0,1.0).1,-0.25);
+    assert!(magnetic_pull(0.04,1.0,1.0,1.0).1 < 0.0);
+}
 
 impl SyncPhase {
     /// Every loop pass. Returns true when the held offset must be cleared
@@ -292,6 +314,7 @@ impl LinkState {
             beat2_seen_ms: AtomicU64::new(0),
             beat2_playing: AtomicBool::new(false),
             sync_offset: AtomicU32::new(0.0f32.to_bits()),
+            snap_quantum: AtomicU32::new(1.0f32.to_bits()),
             jog_nudge_ms: AtomicU64::new(0),
             master_seen_ms: AtomicU64::new(0),
             own_addr: Mutex::new(String::new()),
@@ -1933,6 +1956,8 @@ impl ProDjSender {
                 let mut last_tick = Instant::now();
                 // Sync follow: phase nudge in progress (speed offset, until).
                 let mut nudge: Option<(f32, Instant)> = None;
+                let mut acquiring = false;
+                let mut following = false;
                 let mut seen_master_beat = link.master_beat_seq.load(Ordering::Relaxed);
                 // A jog nudge happened while synced: measure the offset it
                 // left at the next master beat after the wheel settles.
@@ -2148,6 +2173,18 @@ impl ProDjSender {
                     if phase.tick(sync, jogging) && link.sync_offset.load(Ordering::Relaxed) != 0.0f32.to_bits() {
                         link.sync_offset.store(0.0f32.to_bits(), Ordering::Relaxed);
                     }
+                    let follow = sync && st.playing.load(Ordering::Relaxed) && cur_grid.is_some();
+                    if !follow || jogging {
+                        if following && nudge.take().is_some() {
+                            st.speed.store(st.fader_speed.load(Ordering::Relaxed), Ordering::Relaxed);
+                        }
+                        acquiring = false;
+                    } else if !following {
+                        acquiring = true;
+                        phase = SyncPhase::default();
+                        link.sync_offset.store(0, Ordering::Relaxed);
+                    }
+                    following = follow;
                     if sync && cur_grid.is_some() {
                         let grid = cur_grid.as_ref().unwrap();
                         let master_bpm = f32::from_bits(link.master_bpm.load(Ordering::Relaxed));
@@ -2166,7 +2203,27 @@ impl ProDjSender {
                             }
                             // Phase: on each master beat, nudge toward phase 0.
                             let seq = link.master_beat_seq.load(Ordering::Relaxed);
-                            if seq != seen_master_beat {
+                            let step = f32::from_bits(link.snap_quantum.load(Ordering::Relaxed)) as f64;
+                            if step <= 0.0 { acquiring = false; }
+                            if acquiring {
+                                if let (Some((_, local)), Some(at)) = (clock.beat_now, link.master_beat_at.lock().ok().and_then(|m| *m)) {
+                                    let period = 60.0 / master_bpm as f64;
+                                    let age = now.saturating_duration_since(at).as_secs_f64() / period;
+                                    if age < 1.5 {
+                                        let remaining = 1.0 - age.fract();
+                                        let frac = (local - age).rem_euclid(1.0);
+                                        let (target, bend) = magnetic_pull(frac, step, remaining, want);
+                                        link.sync_offset.store((target as f32).to_bits(), Ordering::Relaxed);
+                                        seen_master_beat = seq;
+                                        let duration = Duration::from_secs_f64(period * remaining);
+                                        nudge = Some((bend, now + duration));
+                                        st.speed.store((want + bend).to_bits(), Ordering::Relaxed);
+                                        log::info!("MicroDeck SYNC: grid {step}, phase {frac:.4}, bend {bend:+.4}");
+                                        acquiring = false;
+                                    }
+                                }
+                            }
+                            if follow && seq != seen_master_beat {
                                 seen_master_beat = seq;
                                 if let Some((_, frac_now)) = clock.beat_now {
                                     // Where we were when the master's beat fell (MasterBeats),

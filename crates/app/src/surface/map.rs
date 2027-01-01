@@ -1,3 +1,4 @@
+// Modified by TimeFracture for MicroDeck on 2027-01-01: MIDI mapping regression test.
 //! Controls → bus events, independent of how the control arrived.
 //!
 //! A transport (MIDI, I2C) reduces its traffic to four verbs on a
@@ -604,3 +605,6 @@ mod tests {
         assert!(matches!(decks(m.note_off(0, 0x20))[..], [CE::Load]));                       // untagged: both decks
     }
 }
+
+#[cfg(test)]
+mod control_surface_tests { include!("control_surface_test.rs"); }

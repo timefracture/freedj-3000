@@ -1,3 +1,9 @@
+// TimeFracture, MicroDeck, 2027-01-01: RGB PLUS sample-level transients.
+// TimeFracture, MicroDeck, 2027-01-01: optional RGB PLUS waveform rendering.
+// TimeFracture, MicroDeck, 2027-01-01: apply overview dimming preference.
+// TimeFracture, MicroDeck, 2027-01-01: pass quantize resolution to LINK.
+// Modified by TimeFracture for MicroDeck on 2027-01-01: share LINK position and grid with the phase meter.
+// Simulator controls and feedback added earlier, dates unknown (no Git history).
 //! OpenDeck MVP — play an MP3 with waveform visualization.
 //!
 //! Usage:  opendeck <path/to/file.mp3>
@@ -1174,6 +1180,7 @@ fn make_snapshot<'a>(
         position:      pos,
         sample_rate:   audio.sample_rate,
         channels:      audio.channels,
+        plus_pcm: cdj3000::rgb_plus().then(|| audio.samples.load_full()),
         total_samples: audio.len() as u64,
         cue_point:     f.cue_point,
         memory_cues,
@@ -2506,6 +2513,8 @@ impl DeckApp {
     /// key, DVS, a handoff).  Taking it, the slider stays where it is; letting
     /// go, the tempo SYNC left holds and the slider must pass it first.
     fn sync_edge(&mut self) {
+        let quantum = if self.settings.quantize { self.settings.quantize_beats } else { 0.0 };
+        self.link.snap_quantum.store(quantum.to_bits(), Ordering::Relaxed);
         let synced = self.fader_synced();
         if synced == self.fader_was_synced { return; }
         self.fader_was_synced = synced;
@@ -2758,6 +2767,8 @@ impl DeckApp {
     /// Once a frame: the wheel has been still past its window, so a nudge
     /// snaps back to the pitch fader's speed.
     fn jog_idle(&mut self) {
+        #[cfg(feature = "microdeck-lab")]
+        include!("controls.rs");
         self.pad_stick_tick();
         let now = Instant::now();
         if let Some(until) = self.jog_until {
@@ -4197,9 +4208,9 @@ impl DeckApp {
     pub(crate) fn apply_wave_color(&mut self) {
         use renderer::ColorMode as M;
         let mode = match self.settings.wave_color {
-            settings::WaveColor::Blue => M::Blue, settings::WaveColor::Rgb => M::Rgb, settings::WaveColor::ThreeBand => M::ThreeBand,
+            settings::WaveColor::Blue => M::Blue, settings::WaveColor::Rgb | settings::WaveColor::RgbPlus => M::Rgb, settings::WaveColor::ThreeBand => M::ThreeBand,
         };
-        cdj3000::set_wave_mode(mode as u8);
+        cdj3000::set_wave_mode(if self.settings.wave_color == settings::WaveColor::RgbPlus { 3 } else { mode as u8 });
         if let Some(r) = &mut self.renderer { r.set_color_mode(mode); r.set_rgb(self.rb_rgb.clone()); }
     }
 
@@ -4299,7 +4310,7 @@ impl DeckApp {
         // WAVEFORM view: the tempo master's waveform, as on the unit (which
         // fetches it as soon as that player is master).  None when there is
         // no master, or when we are it (the slot reads MASTER PLAYER).
-        if !cdj3000::waveform_view(ctx) { return; }
+        // Both LINK displays need the same position, including while paused.
         let Some(p) = wave_view_player(link) else { return };
         let Some(st) = link.peer_status.lock().ok().and_then(|m| m.get(&p).copied()) else { return };
         let Some(ip) = link.peers.lock().ok().and_then(|m| m.get(&p).copied()) else { return };
@@ -4830,7 +4841,7 @@ impl DeckApp {
             (None, Some(d), Some(o)) => Some(peer_frame(d, px(o.wave), px(o.overview), main_secs)),
             _ => None,
         };
-        let vp   = renderer::Viewports { wave: px(wave_rect), overview: px(over_rect), dim_played: self.remain_mode, cdj: lay3k.is_some(), light: self.settings.light, peer };
+        let vp   = renderer::Viewports { wave: px(wave_rect), overview: px(over_rect), dim_played: self.settings.dim_overview(self.remain_mode), cdj: lay3k.is_some(), light: self.settings.light, peer };
 
         // Build egui overlay.
         let mut raw = host.take_egui_input();
@@ -4949,6 +4960,8 @@ impl DeckApp {
         self.poll_media();
         if self.screen_mode == ScreenMode::Browse { self.browser.prefetch_meta(); }
         self.jog_idle();
+        #[cfg(feature = "microdeck-lab")]
+        include!("feedback.rs");
 
         let platform_output = std::mem::take(&mut output.platform_output);
         let slip_shadow = self.slip_shadow().map(|v| v as u64);

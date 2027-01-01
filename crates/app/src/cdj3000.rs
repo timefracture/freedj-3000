@@ -1,3 +1,7 @@
+// TimeFracture, MicroDeck, 2027-01-01: optional RGB PLUS waveform rendering.
+// Modified by TimeFracture for MicroDeck. Earlier change dates unknown (no Git history).
+// Modification notice added 2027-01-01. TimeFracture, MicroDeck, 2027-01-01: align LINK waveforms and phase meter.
+// TimeFracture, MicroDeck, 2027-01-01: full LINK grid and touch time mode.
 //! CDJ-3000 skin: the Pioneer CDJ-3000's player screens, as the second deck
 //! UI beside the XDJ-1000MK2 one in `screen.rs` (`Settings::skin`).
 //!
@@ -69,6 +73,7 @@ pub enum Panel {
     BeatJump,
     /// KEY SHIFT: − / + one semitone, the key and its offset, RESET.
     KeyShift,
+    HotCues,
     /// Stems (MENU → STEMS on): FULL MIX, TOGGLE / VOLUME, and the stems.
     Stems,
 }
@@ -97,7 +102,7 @@ pub fn panel_from_env(ctx: &egui::Context) {
 pub(crate) fn open_panel(ctx: &egui::Context, p: Panel) { set_panel(ctx, p); }
 
 fn set_panel(ctx: &egui::Context, p: Panel) {
-    ctx.data_mut(|d| d.insert_temp(panel_id(), p));
+    ctx.data_mut(|d| { d.remove::<f64>(hot_delete_id()); d.insert_temp(panel_id(), p); });
 }
 
 /// Page 1 or 2 of a panel; each panel remembers its own, as the unit does.
@@ -210,8 +215,8 @@ pub struct Layout {
     pub track_row: Rect,
     pub info_btn:  Rect,
     pub keys:      [Rect; 3],
-    /// STEMS key, left of BEAT LOOP (only with the MENU's STEMS setting on).
-    pub stems_key: Rect,
+    pub menu_key: Rect,
+    pub hot_key: Rect,
     // waveform field
     pub bars:      Rect,
     /// The master's player-number badge left of the Bars rows, and the slot
@@ -303,8 +308,9 @@ pub fn layout(screen: Rect, panel_open: bool) -> Layout {
         title:     r(190.0, 4.0, 890.0, 50.0),
         track_row: r(190.0, 50.0, 890.0, 90.0),
         info_btn:  r(534.0, 56.0, 562.0, 84.0),
-        keys:      [r(898.0, 0.0, 1010.0, 90.0), r(1022.0, 0.0, 1135.0, 90.0), r(1146.0, 0.0, 1260.0, 90.0)],
-        stems_key: r(774.0, 0.0, 886.0, 90.0),
+        hot_key:   r(700.0, 0.0, 806.0, 90.0),
+        keys:      [r(816.0, 0.0, 922.0, 90.0), r(932.0, 0.0, 1038.0, 90.0), r(1048.0, 0.0, 1154.0, 90.0)],
+        menu_key:  r(1164.0, 0.0, 1270.0, 90.0),
 
         bars:      r(160.0, 110.0, 340.0, 185.0),
         master_badge: r(124.0, 117.0, 145.0, 138.0),
@@ -332,8 +338,8 @@ pub fn layout(screen: Rect, panel_open: bool) -> Layout {
         overview:  r(127.0, 600.0, 1150.0, 670.0),
         address:   r(127.0, 672.0, 1150.0, 678.0),
         ruler:     r(127.0, 680.0, 1150.0, 698.0),
-        mt:        r(1172.0, 594.0, 1260.0, 621.0),
-        key:       r(1172.0, 630.0, 1260.0, 700.0),
+        mt:        r(1164.0, 588.0, 1264.0, 660.0),
+        key:       r(1155.0, 666.0, 1276.0, 711.0),
         strip_overview: r(260.0, 650.0, 890.0, 690.0),
         split:     None,
     }
@@ -460,6 +466,7 @@ pub fn draw(ctx: &egui::Context, snap: &DeckSnapshot, lay: &Layout, view: &Scree
                 match panel(ctx) {
                     // GRID ADJUST's keys take the panel row.
                     _ if snap.zoom_grid_mode => draw_grid_keys(ui, snap, lay, u, out),
+                    Panel::HotCues => draw_hot_cues(ui, ctx, snap, lay, u, out),
                     Panel::BeatLoop => draw_loop_panel(ui, ctx, snap, lay, u, out),
                     Panel::BeatJump => draw_jump_panel(ui, ctx, lay, u, out),
                     Panel::KeyShift => draw_key_panel(ui, snap, lay, u, out),
@@ -705,16 +712,20 @@ fn draw_header(ui: &Ui, ctx: &egui::Context, snap: &DeckSnapshot, lay: &Layout, 
 
     // Source tile: where the loaded track came from.
     draw_source_tile(ui, snap, lay.source, loaded_tile(), u);
+    if loaded_tile().kind == crate::browser::SourceTile::None { label(ui, lay.source.center(), Align2::CENTER_CENTER, "SOURCE", 17.0, u, TEXT); }
+    if tap(ui, lay.source, "md-source").0 { browse_medium(loaded_tile(), cached_tile(), out); }
 
     draw_art(ui, ctx, snap.tags, "deck", lay.art);
 
     // Title, then length · BPM · key.
-    let stems_on = snap.stems.state != StemsState::Off;
     let mut title_area = lay.title.union(lay.track_row);
-    if stems_on { title_area.max.x = lay.stems_key.min.x - 8.0 * u; }
+    title_area.max.x = lay.hot_key.min.x - 8.0 * u;
     let clip = ui.painter().with_clip_rect(title_area);
     let t = lay.title;
-    scroll_text(ui, title_area, t.min.x, t.center().y, &format!("♪ {}", snap.title), FontId::proportional(33.0 * u), TEXT, true, u);
+    if tap(ui, t.intersect(title_area), "md-browse").0 { out.push(Event::Ui(UiEvent::Screen(TopScreen::Browse))); }
+    label(ui, Pos2::new(t.min.x, t.center().y), Align2::LEFT_CENTER, "BROWSE", 22.0, u, TEXT);
+    title_area.min.x += 112.0 * u;
+    scroll_text(ui, title_area, title_area.min.x, t.center().y, &format!("♪ {}", snap.title), FontId::proportional(33.0 * u), TEXT, true, u);
     let row = lay.track_row;
     let y = row.center().y;
     if snap.total_samples > 0 {
@@ -769,29 +780,34 @@ fn draw_header(ui: &Ui, ctx: &egui::Context, snap: &DeckSnapshot, lay: &Layout, 
         label(ui, Pos2::new(k.center().x, k.min.y + 57.0 * u), Align2::CENTER_CENTER, b, 21.0, u, TEXT);
     }
 
-    // STEMS (MENU → STEMS on): opens the stems panel.  Grey while the
-    // track's stems load or when it has none; a blue underline while the
-    // mix is changed and the panel is closed.
-    if stems_on {
-        let k = lay.stems_key;
-        if tap(ui, k, "cdj-key-stems").0 {
-            set_panel(ctx, if open == Panel::Stems { Panel::None } else { Panel::Stems });
-        }
-        let ready = snap.stems.state.playable();
-        p.rect_filled(k, 0.0, if open == Panel::Stems { KEY_LIT } else { KEY_FACE });
-        let changed = ready && snap.stems.changed() && open != Panel::Stems;
-        let bar = Rect::from_center_size(Pos2::new(k.center().x, k.max.y - 3.0 * u), Vec2::new(if changed { 90.0 } else { 56.0 } * u, 3.0 * u));
-        p.rect_filled(bar, 0.0, if changed { KEY_LIT } else { KEY_EDGE });
-        // The model downloading (first use): the bar fills as it goes, so it
-        // shows with the panel closed too.
-        if let StemsState::Downloading(pc) = snap.stems.state {
-            let wide = Rect::from_center_size(bar.center(), Vec2::new(90.0 * u, 3.0 * u));
-            p.rect_filled(wide, 0.0, KEY_EDGE);
-            p.rect_filled(Rect::from_min_size(wide.min, Vec2::new(wide.width() * pc as f32 / 100.0, wide.height())), 0.0, KEY_LIT);
-        }
-        label(ui, Pos2::new(k.center().x, k.min.y + 45.0 * u), Align2::CENTER_CENTER, "STEMS", 21.0, u, if ready { TEXT } else { DIM });
+    let menu = lay.menu_key;
+    if tap(ui, menu, "cdj-utility").0 {
+        ctx.data_mut(|d| d.remove::<f64>(hot_delete_id()));
+        out.push(Event::Ui(UiEvent::Screen(TopScreen::Menu)));
     }
+    p.rect_filled(menu, 0.0, KEY_FACE);
+    let center = menu.center() - Vec2::new(0.0, 14.0*u);
+    for n in 0..8 {
+        let v = Vec2::angled(n as f32 * std::f32::consts::FRAC_PI_4) * u;
+        p.line_segment([center + v*12.0, center + v*18.0], Stroke::new(6.0*u, TEXT));
+    }
+    p.circle_stroke(center, 10.0*u, Stroke::new(7.0*u, TEXT));
+    label(ui, menu.center()+Vec2::new(0.0,19.0*u), Align2::CENTER_CENTER, "MENU", 21.0,u,TEXT);
+
+    let k = lay.hot_key;
+    let active = open == Panel::HotCues;
+    if tap(ui, k, "cdj-key-hot-cue").0 {
+        set_panel(ctx, if active { Panel::None } else { Panel::HotCues });
+    }
+    p.rect_filled(k, 0.0, if active { KEY_LIT } else { KEY_FACE });
+    for (word, y) in [("HOT", 33.0), ("CUE", 57.0)] {
+        label(ui, Pos2::new(k.center().x, k.top()+y*u), Align2::CENTER_CENTER, word, 21.0, u, TEXT);
+    }
+    p.rect_filled(Rect::from_center_size(Pos2::new(k.center().x, k.bottom()-3.0*u),
+                  Vec2::new(56.0*u, 3.0*u)), 0.0, CUE_GREEN);
 }
+
+include!("hotcues.rs");
 
 /// Bars.beats to the next point, as the countdown shows it ("--.-" if none).
 fn bars_text(v: Option<(u32, u32)>) -> String {
@@ -964,14 +980,29 @@ fn toggle_meter(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(Id::new("cdj3k-meter-on"), !on));
 }
 
-/// The master's player number in an orange badge beside the Bars rows, and
-/// the phase meter (callout 11), measured off the emulated unit: an orange
-/// line for the master and a blue one for this deck, about 73 px a beat
-/// (five beats either side of the white centre line), white beat ticks above
-/// each line and red ones through it on the first beat of a bar. On the
-/// emulator the master's line carried no ticks, most likely because freedj
-/// as master sends no CDJ-3000 position packets; freedj draws the master's
-/// beats from its Link beat packets so the meter shows the phase.
+// Use the two surrounding beat markers, including across a downbeat.
+fn visible_link_beats(beats: &[opendeck_dbserver::GridBeat], rect: Rect, cx: f32, head: f32, scale: f32) -> &[opendeck_dbserver::GridBeat] {
+    if !(scale > 0.0) { return &[]; }
+    let at = |x: f32| (head + (x - cx) / scale) * 1000.0;
+    let first = beats.partition_point(|b| (b.time_ms as f32) < at(rect.left() - 1.0));
+    let end = beats.partition_point(|b| (b.time_ms as f32) <= at(rect.right() + 1.0));
+    &beats[first..end]
+}
+
+fn linked_phase(beats: &[opendeck_dbserver::GridBeat], seconds: f64) -> Option<(f32, i32)> {
+    let ms = seconds * 1000.0;
+    let next = beats.partition_point(|beat| beat.time_ms as f64 <= ms);
+    let a = beats.get(next.checked_sub(1)?)?;
+    let b = beats.get(next)?;
+    let period = b.time_ms as f64 - a.time_ms as f64;
+    if period <= 0.0 || !(1..=4).contains(&a.beat_in_bar) { return None; }
+    Some((((ms - a.time_ms as f64) / period) as f32, a.beat_in_bar as i32))
+}
+
+fn linked_playhead(wave: Rect, fraction: f32) -> f32 {
+    wave.left() + wave.width() * fraction
+}
+
 fn draw_phase_meter(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, u: f32) {
     let p = ui.painter();
     let other_master = snap.master_player != 0 && snap.master_player != snap.player && !snap.master;
@@ -980,6 +1011,7 @@ fn draw_phase_meter(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, u: f32) {
         p.rect_filled(b, 0.0, BARS_ORANGE);
         label(ui, b.center(), Align2::CENTER_CENTER, snap.master_player, 17.0, u, Color32::BLACK);
     }
+    let cx = linked_playhead(lay.wave, snap.playhead_frac);
     let r = lay.meter;
     // This deck is the sync master: the slot says so (both views) — unless
     // it is one layer of a dual deck, whose slot shows the other layer.
@@ -989,25 +1021,28 @@ fn draw_phase_meter(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, u: f32) {
         label(ui, t.center(), Align2::CENTER_CENTER, "MASTER PLAYER", 18.0, u, Color32::BLACK);
         return;
     }
-    let resp = ui.interact(r, Id::new("cdj3k-meter"), egui::Sense::click());
+    let hit = if meter_shown(ui.ctx()) { r } else { wave_view_rect(lay) };
+    let resp = ui.interact(hit, Id::new("cdj3k-meter"), egui::Sense::click());
     if resp.clicked() { toggle_meter(ui.ctx()); }
     // Shown once there is another player to follow; the meter of a deck
     // alone has nothing to measure against.
     // A dual deck's other layer is always there to show.
     if !(snap.linked || snap.beat2_bpm > 0.0 || snap.layer_peer) { return; }
-    if !meter_shown(ui.ctx()) { return draw_wave_view(ui, snap, wave_view_rect(lay), lay.wave.center().x, lay.wave.width(), u); }
+    if !meter_shown(ui.ctx()) { return draw_wave_view(ui, snap, wave_view_rect(lay), cx, lay.wave.width(), u); }
     let beat_px = 73.0 * u;
-    let cx = r.center().x;
     let master_bib = if snap.beat2_beat_in_bar > 0 { snap.beat2_beat_in_bar as i32 } else { 1 };
+    let master_row = snap.remote_wave.as_ref()
+        .and_then(|wave| linked_phase(&wave.data.beats, wave.playhead_s))
+        .or_else(|| (snap.beat2_bpm > 0.0).then_some((snap.beat2_phase_beats, master_bib)));
     let our_bib = snap.beat_in_bar().unwrap_or(1) as i32;
     let rows = [
-        (r.min.y + 19.0 * u, (!snap.master && snap.beat2_bpm > 0.0).then_some(snap.beat2_phase_beats), master_bib, BARS_ORANGE),
+        (r.min.y + 19.0 * u, master_row.map(|row| row.0), master_row.map_or(master_bib, |row| row.1), BARS_ORANGE),
         (r.min.y + 52.0 * u, snap.beat_phase(), our_bib, ZOOM_BLUE),
     ];
     for (y, phase, bib, col) in rows {
         p.line_segment([Pos2::new(r.min.x, y), Pos2::new(r.max.x, y)], Stroke::new(4.0 * u, col));
         let Some(ph) = phase else { continue };
-        for i in -6..=6i32 {
+        for i in -11..=11i32 {
             let x = cx + (i as f32 - ph) * beat_px;
             if x < r.min.x || x > r.max.x { continue; }
             if (i + bib - 1).rem_euclid(4) == 0 {
@@ -1081,7 +1116,7 @@ fn draw_wave_view(ui: &Ui, snap: &DeckSnapshot, r: Rect, cx: f32, wave_w: f32, u
         let bands = &w.data.bands;
         let rgb = &w.data.rgb;
         let coloured = (mode == 0 && !rgb.is_empty()) || (mode == 1 && !bands.is_empty());
-        let draw_rgb = mode == 0 && !rgb.is_empty();
+        let draw_rgb = matches!(mode, 0 | 3) && !rgb.is_empty();
         let mut x = r.min.x;
         while x < r.max.x {
             let (a, b) = (first + (x - cx) / per_entry, first + (x + 1.0 - cx) / per_entry);
@@ -1098,7 +1133,14 @@ fn draw_wave_view(ui: &Ui, snap: &DeckSnapshot, r: Rect, cx: f32, wave_w: f32, u
                     // layer, the mean as the core (`pwv5_layers`).
                     let own_end = b.max(a + 1).min(rgb.len());
                     let both_end = (own_end + (own_end - a)).min(rgb.len());
-                    let (outer, outer_c, core, core_c) = pwv5_layers(&rgb[a..own_end], &rgb[a..both_end]);
+                    let (outer, outer_c, core, core_c) = if mode == 3 {
+                        let group = &rgb[a..own_end];
+                        let avg = |k: usize| group.iter().map(|v| v[k] as f32).sum::<f32>() / group.len() as f32;
+                        let peak = group.iter().map(|v| v[3]).max().unwrap_or(0) as f32;
+                        let bar = crate::waveform_cpu::plus_layers([avg(0),avg(1)/1.64,avg(2)/2.24],peak/31.0,avg(3)/31.0);
+                        let color = |[r,g,b]: [f32;3]| Color32::from_rgb(r as u8,g as u8,b as u8);
+                        (bar.outer,color(bar.outer_rgb),bar.core,color(bar.core_rgb))
+                    } else { pwv5_layers(&rgb[a..own_end], &rgb[a..both_end]) };
                     for (frac, col) in [(outer, outer_c), (core, core_c)] {
                         if frac > 0.0 {
                             let hh = half * frac;
@@ -1138,8 +1180,8 @@ fn draw_wave_view(ui: &Ui, snap: &DeckSnapshot, r: Rect, cx: f32, wave_w: f32, u
             p.galley(at, g, TEXT);
         }
         // Its beat grid, drawn where its beats are in the track.
-        let span = (r.width() / per_sec) * 0.6;
-        for b in w.data.beats.iter().filter(|b| ((b.time_ms as f32 / 1000.0) - head).abs() < span) {
+        let visible = visible_link_beats(&w.data.beats, r, cx, head, per_sec);
+        for b in visible {
             let x = cx + (b.time_ms as f32 / 1000.0 - head) * per_sec;
             if x < r.min.x || x > r.max.x { continue; }
             let bar = b.beat_in_bar == 1;
@@ -1206,6 +1248,52 @@ mod helper_tests {
     /// and its playhead is the enlarged waveform's (x 639): the strip was
     /// the phase meter's 272..1008 (Dan: "goes all the way to the right
     /// edge").
+    #[test]
+    fn link_grid_reaches_right_edge() {
+        let beats = (0..400).map(|i| opendeck_dbserver::GridBeat {
+            time_ms: i * 435, beat_in_bar: (i % 4 + 1) as u8, bpm: 138.0,
+        }).collect::<Vec<_>>();
+        let rect = Rect::from_min_max(Pos2::new(272.0,110.0),Pos2::new(1280.0,182.0));
+        for cx in [320.0,640.0] {
+            for scale in [35.0, 140.0, 280.0] {
+                let shown = visible_link_beats(&beats,rect,cx,110.0,scale);
+                let last = shown.last().unwrap().time_ms as f32 / 1000.0;
+                assert!((cx + (last - 110.0)*scale - rect.right()).abs() <= 0.435*scale + 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn link_phase_tracks_playhead() {
+        use opendeck_dbserver::GridBeat;
+        let beats = [4,1,2].into_iter().enumerate().map(|(i,beat_in_bar)| GridBeat {
+            beat_in_bar, bpm: 138.0, time_ms: 109565 + i as u32 * 435,
+        }).collect::<Vec<_>>();
+        let (phase, beat) = linked_phase(&beats, 109.994).unwrap();
+        assert_eq!(beat, 4);
+        assert!(((1.0 - phase) * 73.0 - 1.007).abs() < 0.01);
+        assert_eq!(linked_phase(&beats,110.0),Some((0.0,1)));
+        assert_eq!(linked_phase(&beats,110.10875),Some((0.25,1)));
+        assert_eq!(linked_phase(&[],110.0),None);
+    }
+
+    #[test]
+    fn link_playheads_follow_wave_position() {
+        let defaults = crate::settings::Settings::default();
+        assert!(matches!(defaults.wave_color, crate::settings::WaveColor::Rgb));
+        assert_eq!(defaults.wave_position.frac(), 0.25);
+        use crate::settings::WavePosition;
+        for panel in [true, false] {
+            let lay = layout(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0,720.0)), panel);
+            for (position, expected) in [(WavePosition::Left,320.0),(WavePosition::Center,640.0)] {
+                let x = linked_playhead(lay.wave, position.frac());
+                assert_eq!(x, expected);
+                assert!(lay.meter.x_range().contains(x));
+                assert!(wave_view_rect(&lay).x_range().contains(x));
+            }
+        }
+    }
+
     #[test]
     fn the_waveform_view_reaches_the_right_edge() {
         for panel_open in [false, true] {
@@ -2165,6 +2253,7 @@ fn draw_source(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, b: &Browser, cursor: 
     let p = ui.painter();
     p.rect_filled(Rect::from_min_max(at(0.0, 0.0), at(1280.0, 628.0)), 0.0, HEADER);
     label(ui, at(36.0, 45.0), Align2::LEFT_CENTER, "SOURCE", 34.0, u, TEXT);
+    deck_return(ui, lay, u, TopScreen::Source, out);
 
     let rows = b.sources();
     const PITCH: f32 = 92.0;
@@ -2382,6 +2471,10 @@ fn draw_browse(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, b: &Browser, tags: &T
     // The unit titles a category's name list BROWSE, a track list by its name.
     let title = if names.is_some() || b.on_rb_history() || b.idle() { "BROWSE".to_string() } else { b.title() };
     draw_list_header(ui, snap, lay, &title, cats.is_none(), Tile { kind: b.source_kind(), badge: b.source_badge() }, u, out);
+    ui.painter().rect_filled(lay.source, 0.0, SOURCE_TILE);
+    label(ui, lay.source.center(), Align2::CENTER_CENTER, "SOURCE", 17.0, u, TEXT);
+    if tap(ui, lay.source, "md-list-source").0 { out.push(Event::Ui(UiEvent::Screen(TopScreen::Source))); }
+    deck_return(ui, lay, u, TopScreen::Browse, out);
     let bar = !b.playlist_only();
     let lx = if bar { 92.0 } else { 0.0 };
     match &cats {
@@ -2401,7 +2494,7 @@ fn draw_browse(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, b: &Browser, tags: &T
             draw_browse_info(ui, b, e, sc, right, u, out);
         }
         if let Some(name) = snap.loading {
-            label(ui, Pos2::new(sc.min.x + 1000.0 * u, sc.min.y + 45.0 * u), Align2::RIGHT_CENTER, format!("LOADING  {name}"), 18.0, u, BARS_ORANGE);
+            label(ui, Pos2::new(sc.min.x + 710.0 * u, sc.min.y + 45.0 * u), Align2::RIGHT_CENTER, format!("LOADING  {name}"), 18.0, u, BARS_ORANGE);
         }
         return draw_status_strip(ui, snap, lay, u, out);
     }
@@ -2447,7 +2540,7 @@ fn draw_browse(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, b: &Browser, tags: &T
         }
     }
     if let Some(name) = snap.loading {
-        label(ui, Pos2::new(sc.min.x + 1000.0 * u, sc.min.y + 45.0 * u), Align2::RIGHT_CENTER, format!("LOADING  {name}"), 18.0, u, BARS_ORANGE);
+        label(ui, Pos2::new(sc.min.x + 710.0 * u, sc.min.y + 45.0 * u), Align2::RIGHT_CENTER, format!("LOADING  {name}"), 18.0, u, BARS_ORANGE);
     }
     draw_status_strip(ui, snap, lay, u, out);
 }
@@ -2604,6 +2697,7 @@ pub(crate) fn pwv5_layers(own: &[[u8; 4]], both: &[[u8; 4]]) -> (f32, Color32, f
 }
 
 static WAVE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+pub(crate) fn rgb_plus() -> bool { WAVE_MODE.load(std::sync::atomic::Ordering::Relaxed) == 3 }
 pub fn set_wave_mode(m: u8) { WAVE_MODE.store(m, std::sync::atomic::Ordering::Relaxed); }
 
 /// WAVEFORM DIVISIONS → PHRASE: the track's phrases in the strip under the
@@ -2669,7 +2763,7 @@ fn three_band_stack(m: [u8; 3], height: f32) -> [f32; 3] {
 fn band_style(mode: u8, m: [u8; 3]) -> Option<(Color32, f32)> {
     let top = *m.iter().max().unwrap_or(&0) as f32;
     if top <= 0.0 { return None; }
-    let col = if mode == 0 {
+    let col = if matches!(mode, 0 | 3) {
         // RGB: bass red, mid green, high blue, scaled to full brightness.
         let k = 255.0 / top;
         Color32::from_rgb((m[0] as f32 * k) as u8, (m[1] as f32 * k) as u8, (m[2] as f32 * k) as u8)
@@ -2805,12 +2899,12 @@ fn draw_track_table(ui: &Ui, lay: &Layout, b: &Browser, rows: &[Row], left: f32,
     up(label(ui, at(1200.0, 122.0), Align2::LEFT_CENTER, "KEY", 21.0, u, LABEL), LABEL);
     // The tab strip above the table: PREVIEW, text size (inert), INFO.
     {
-        let pt = Rect::from_min_max(at(890.0, 8.0), at(1045.0, 84.0));
+        let pt = Rect::from_min_max(at(720.0, 8.0), at(875.0, 84.0));
         let on = b.previews_on();
         p.rect_filled(pt, 0.0, if on { SEL_BLUE } else { Color32::from_rgb(50, 50, 50) });
         label(ui, pt.center(), Align2::CENTER_CENTER, "PREVIEW", 19.0, u, TEXT);
         if tap(ui, pt, "cdj-trk-preview").0 { out.push(Event::Ui(UiEvent::BrowsePreview)); }
-        let at_ = Rect::from_min_max(at(1050.0, 8.0), at(1165.0, 84.0));
+        let at_ = Rect::from_min_max(at(880.0, 8.0), at(995.0, 84.0));
         p.rect_filled(at_, 0.0, Color32::from_rgb(45, 45, 45));
         // A A A: three sizes, the current one bright and underlined.
         for (n, sz) in [14.0f32, 20.0, 27.0].into_iter().enumerate() {
@@ -2821,7 +2915,7 @@ fn draw_track_table(ui: &Ui, lay: &Layout, b: &Browser, rows: &[Row], left: f32,
         }
         if tap(ui, at_, "cdj-trk-font").0 { out.push(Event::Ui(UiEvent::BrowseFont)); }
         // No INFO pane in SEARCH (the keyboard takes the room).
-        let it = Rect::from_min_max(at(1172.0, 8.0), at(1275.0, 84.0));
+        let it = Rect::from_min_max(at(1000.0, 8.0), at(1103.0, 84.0));
         if bottom >= 628.0 {
         let ion = b.info_on();
         p.rect_filled(Rect::from_center_size(Pos2::new(it.min.x + 14.0 * u, it.center().y), Vec2::splat(24.0 * u)), 2.0, if ion { SEL_BLUE } else { Color32::from_rgb(70, 70, 70) });
@@ -2924,7 +3018,7 @@ fn draw_search(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, b: &Browser, tags: &T
     p.rect_filled(lay.header, 0.0, HEADER);
     let st = lay.source;
     draw_source_tile(ui, snap, st, Tile { kind: b.source_kind(), badge: b.source_badge() }, u);
-    let field = Rect::from_min_max(at(109.0, 20.0), at(874.0, 70.0));
+    let field = Rect::from_min_max(at(109.0, 20.0), at(710.0, 70.0));
     p.rect_filled(field, 0.0, Color32::BLACK);
     let m = at(137.0, 43.0);
     p.circle_stroke(m, 7.0 * u, Stroke::new(2.0 * u, LABEL));
@@ -2942,6 +3036,7 @@ fn draw_search(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, b: &Browser, tags: &T
         stems: stems_on && e.load().is_some_and(|l| b.has_stems(l)),
     }).collect();
     draw_track_table(ui, lay, b, &rows, 0.0, 439.0, 3, u, out);
+    deck_return(ui, lay, u, TopScreen::Browse, out);
 
     // Keyboard.
     let kb = Rect::from_min_max(at(0.0, 439.0), at(1280.0, 720.0));
@@ -3021,6 +3116,32 @@ fn draw_utility(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, settings: &Settings,
         _ => list_first(pane, u, cursor, rows.len()),
     };
     draw_list_from(ui, pane, "SETTINGS", &rows, cursor, true, first, "", u, None);
+    // A bare touch display has no selector knob. Keep all settings reachable.
+    let p = ui.painter();
+    let color = Rect::from_min_max(lay.header.right_top() + Vec2::new(-510.0, 5.0)*u,
+                                   lay.header.right_bottom() - Vec2::new(128.0, 5.0)*u);
+    p.rect_filled(color, 4.0*u, KEY_FACE);
+    label(ui, color.center(), Align2::CENTER_CENTER,
+          &format!("WAVEFORM COLOR   {}", settings.wave_color.label()), 23.0, u, TEXT);
+    if tap(ui, color, "cdj-wave-color").0 { out.push(Event::Ui(UiEvent::CycleColor)); }
+    p.rect_filled(lay.menu_key, 0.0, KEY_LIT);
+    label(ui, lay.menu_key.center(), Align2::CENTER_CENTER, "CLOSE", 22.0, u, TEXT);
+    if tap(ui, lay.menu_key, "cdj-close-menu").0 { out.push(Event::Ui(UiEvent::Screen(TopScreen::Menu))); }
+    for (down, target) in [(false, first.saturating_sub(shown)), (true, first+shown)] {
+        let enabled = if down { target < rows.len() } else { first > 0 };
+        let c = sc.min + Vec2::new(46.0, if down { 510.0 } else { 270.0 }) * u;
+        let key = Rect::from_center_size(c, Vec2::new(86.0, 228.0)*u);
+        p.rect_filled(key, 3.0*u, KEY_FACE);
+        let dy = if down { 10.0 } else { -10.0 };
+        for x in [-20.0, 20.0] {
+            p.line_segment([c+Vec2::new(x,-dy)*u,c+Vec2::new(0.0,dy)*u],
+                           Stroke::new(5.0*u, if enabled { TEXT } else { DIM }));
+        }
+        if enabled && tap(ui,key,if down { "cdj-page-down" } else { "cdj-page-up" }).0 {
+            let next = (target + ROWS/2).min(rows.len()-1);
+            out.push(Event::Deck(ControlEvent::BrowseEncoderDelta { delta: next as i32 - cursor as i32 }));
+        }
+    }
     // A tap on a row steps that setting, as on the XDJ's MENU.
     for (k, i) in (first..rows.len()).take(shown).enumerate() {
         let Some(rr) = list_row(pane, u, k) else { break };
@@ -3100,6 +3221,7 @@ fn draw_info_block(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, u: f32, out: &mut
 
     // Time: REMAIN (elapsed time has no caption), SINGLE, mm:ss + .msec
     let r = lay.time;
+    if tap(ui, r, "microdeck-time").0 { out.push(Event::Ui(UiEvent::TimeMode)); }
     if snap.remain_mode {
         label(ui, Pos2::new(r.min.x + 11.0 * u, r.min.y + 8.0 * u), Align2::LEFT_CENTER, "REMAIN", 15.0, u, TEXT);
     }
@@ -3110,6 +3232,17 @@ fn draw_info_block(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, u: f32, out: &mut
     let big = label(ui, Pos2::new(r.min.x + 9.0 * u, r.min.y + 57.0 * u), Align2::LEFT_CENTER, format!("{m:02}:{s:02}"), 84.0, u, TEXT);
     label(ui, Pos2::new(big.max.x + 2.0 * u, r.min.y + 72.0 * u), Align2::LEFT_CENTER, format!(".{ms:03}"), 44.0, u, TEXT);
 
+    // Route the three independent touch areas to the same actions as the deck.
+    if tap(ui, lay.tempo, "cdj-tempo-range").0 {
+        out.push(Event::Ui(UiEvent::CycleSetting(Setting::TempoRange)));
+    }
+    if tap(ui, lay.bpm, "cdj-master").0 {
+        out.push(Event::Deck(ControlEvent::MasterRequest));
+    }
+    if tap(ui, lay.mt, "cdj-key-lock").0 {
+        out.push(Event::Deck(ControlEvent::KeyLockToggle));
+    }
+    outline(ui, lay.tempo, BOX, u);
     // TEMPO: range badge, ±% readout
     let r = lay.tempo;
     label(ui, Pos2::new(r.min.x + 29.0 * u, r.min.y + 11.0 * u), Align2::CENTER_CENTER, "TEMPO", 15.0, u, TEXT);
@@ -3224,15 +3357,17 @@ fn draw_info_block(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, u: f32, out: &mut
                                     BARS_ORANGE, Stroke::NONE));
     }
 
-    // MT, KEY
-    if snap.key_lock {
-        outline(ui, lay.mt, ORANGE, u);
-        label(ui, lay.mt.center(), Align2::CENTER_CENTER, "MT", 21.0, u, ORANGE);
-    }
+    // Keep MT reachable even when key lock is off.
+    let color = if snap.key_lock { ORANGE } else { TEXT };
+    p.rect_filled(lay.mt, 4.0*u, KEY_FACE);
+    outline(ui, lay.mt, if snap.key_lock { ORANGE } else { BOX }, u);
+    label(ui, lay.mt.center()-Vec2::new(0.0,12.0*u), Align2::CENTER_CENTER, "MT", 27.0, u, color);
+    label(ui, lay.mt.center()+Vec2::new(0.0,15.0*u), Align2::CENTER_CENTER,
+          if snap.key_lock { "ON" } else { "OFF" }, 18.0, u, color);
     let k = lay.key;
-    label(ui, Pos2::new(k.center().x, k.min.y + 15.0 * u), Align2::CENTER_CENTER, "KEY", 15.0, u, TEXT);
+    label(ui, k.left_center(), Align2::LEFT_CENTER, "KEY", 14.0, u, TEXT);
     if let Some(key) = snap.shown_key() {
-        label(ui, Pos2::new(k.center().x, k.min.y + 50.0 * u), Align2::CENTER_CENTER, key, 34.0, u, TEXT);
+        label(ui, k.right_center(), Align2::RIGHT_CENTER, key, 26.0, u, TEXT);
     }
 }
 
@@ -3551,6 +3686,7 @@ mod stems_panel_tests {
         let _ = ctx.run(RawInput { events, screen_rect: Some(lay.screen), ..Default::default() }, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
                 draw_header(ui, ctx, snap, lay, u, &mut out);
+                draw_info_block(ui, snap, lay, u, &mut out);
                 if panel(ctx) == Panel::Stems { draw_stems_panel(ui, ctx, snap, lay, u, &mut out); }
             });
         });
@@ -3567,18 +3703,25 @@ mod stems_panel_tests {
     }
 
     #[test]
-    fn the_stems_key_shows_only_with_the_setting_on() {
+    fn touchscreen_targets_match_controls() {
         let tags = opendeck_decode::TrackTags::default();
         let lay = layout(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)), true);
         let ctx = egui::Context::default();
         let mut snap = DeckSnapshot::test(&tags);
-        // Off (the default): the key is not there; a tap on its spot opens nothing.
-        click(&ctx, &snap, &lay, lay.stems_key.center());
-        assert_eq!(panel(&ctx), Panel::None);
-        // On and ready: it opens the panel, and a tap on DRUMS mutes them.
+        for remaining in [false,true] {
+            snap.remain_mode = remaining;
+            assert!(matches!(click(&ctx, &snap, &lay, lay.time.center()).as_slice(), [Event::Ui(UiEvent::TimeMode)]));
+        }
+        assert!(lay.keys[2].right() < lay.menu_key.left());
+        assert!(matches!(click(&ctx, &snap, &lay, lay.title.center()).as_slice(), [Event::Ui(UiEvent::Screen(TopScreen::Browse))]));
+        assert!(matches!(click(&ctx, &snap, &lay, lay.source.center()).as_slice(), [Event::Ui(UiEvent::Screen(TopScreen::Source))]));
+        let events = click(&ctx, &snap, &lay, lay.menu_key.center());
+        assert!(matches!(events.as_slice(), [Event::Ui(UiEvent::Screen(TopScreen::Menu))]));
+        click(&ctx, &snap, &lay, lay.hot_key.center());
+        assert_eq!(panel(&ctx), Panel::HotCues);
+        // The stems panel can still be opened programmatically.
         snap.stems = StemsView::of(StemsState::Ready);
-        click(&ctx, &snap, &lay, lay.stems_key.center());
-        assert_eq!(panel(&ctx), Panel::Stems);
+        set_panel(&ctx, Panel::Stems);
         let keys = stem_keys(&lay);
         let drums = keys.stems[0].center();
         let out = click(&ctx, &snap, &lay, drums);
@@ -3617,8 +3760,7 @@ mod stems_panel_tests {
         assert!(!snap.stems.split_at(0.75));
         assert_eq!(stems_status(&snap.stems, false).as_deref(), Some("SPLITTING 50%"));
         // ... and a tap on DRUMS still mutes them, for when the stems land.
-        click(&ctx, &snap, &lay, lay.stems_key.center());
-        assert_eq!(panel(&ctx), Panel::Stems);
+        set_panel(&ctx, Panel::Stems);
         let out = click(&ctx, &snap, &lay, stem_keys(&lay).stems[0].center());
         assert!(matches!(out.as_slice(), [Event::Ui(UiEvent::StemGain { stem: 0, gain })] if *gain == 0.0), "{out:?}");
 

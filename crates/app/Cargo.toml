@@ -1,3 +1,4 @@
+# TimeFracture, MicroDeck, 2027-01-01: optional simulator controls.
 [package]
 name        = "opendeck-app"
 description = "OpenDeck — main binary"
@@ -59,6 +60,7 @@ libc              = "0.2"   # CPU meter: /proc on Linux, Mach thread_info on App
 sdl2              = { version = "0.38", optional = true, features = ["unsafe_textures"] }
 
 [features]
+microdeck-lab = []
 default = []
 # Second render backend: SDL2 window + SDL_RenderGeometry egui painter + CPU
 # waveform rasteriser, for boards wgpu cannot drive (VideoCore IV, KMSDRM).

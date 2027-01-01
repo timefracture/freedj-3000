@@ -1,0 +1,49 @@
+[[surface]]
+name = "MicroDeck"
+[surface.midi]
+port = "MicroDeck"
+
+[[surface.button]]
+channel = 0
+note = 36
+action = "play_pause"
+
+[[surface.button]]
+channel = 0
+note = 37
+action = "cue"
+
+[[surface.button]]
+channel = 0
+note = 38
+action = "loop_in"
+
+[[surface.button]]
+channel = 0
+note = 39
+action = "loop_out"
+
+[[surface.button]]
+channel = 0
+note = 40
+action = "reloop"
+
+[[surface.button]]
+channel = 0
+note = 41
+action = "load"
+
+[[surface.encoder]]
+channel = 0
+cc = 16
+action = "browse"
+
+[[surface.encoder]]
+channel = 0
+cc = 17
+action = "jog"
+
+[[surface.fader]]
+channel = 0
+pitch_bend = true
+action = "tempo"

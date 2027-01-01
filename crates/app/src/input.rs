@@ -1,3 +1,5 @@
+// Modified by TimeFracture for MicroDeck. Earlier change dates unknown (no Git history).
+// Modification notice added 2027-01-01.
 //! The input bus.
 //!
 //! Every source — keyboard, the touch screen (mouse for now), MIDI, a script,
@@ -154,8 +156,8 @@ pub enum PerformMode { HotCue, BeatJump, Stems }
 
 /// Zoom levels for the enlarged waveform, in waveform columns across the
 /// field.  Index 2 is the default the display has always used.
-pub const ZOOM_LEVELS: [f32; 6] = [300.0, 450.0, 600.0, 900.0, 1200.0, 1800.0];
-pub const ZOOM_DEFAULT: usize = 2;
+pub const ZOOM_LEVELS: [f32; 8] = [150.0, 225.0, 300.0, 450.0, 600.0, 900.0, 1200.0, 1800.0];
+pub const ZOOM_DEFAULT: usize = 4;
 
 // The fader's range is the TEMPO RANGE menu setting (`Settings::tempo_range`,
 // default ±16 %).

@@ -1,3 +1,5 @@
+// TimeFracture, MicroDeck, 2027-01-01: optional RGB PLUS waveform rendering.
+// Modified by TimeFracture for MicroDeck on 2027-01-01: RGB, left playhead and optional played waveform dimming.
 //! MENU / UTILITY settings — the unit's scrollable list of preferences.
 //! Persisted as JSON in the app's data dir (beside the tag list) so they
 //! survive a relaunch.  Deliberately minimal: only settings that change real
@@ -9,7 +11,7 @@ use std::path::PathBuf;
 
 /// The rows of the MENU screen, in order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Setting { AutoCueLevel, Quantize, QuantizeBeats, BeatJump, TempoRange, OutputGain, OutputLatency, Player, Skin, Light, WaveColor, WavePosition, Divisions, DeckView, Stems, Dvs, PerfLog, About }
+pub enum Setting { AutoCueLevel, Quantize, QuantizeBeats, BeatJump, TempoRange, OutputGain, OutputLatency, Player, Skin, Light, WaveColor, WavePosition, DimPlayed, Divisions, DeckView, Stems, Dvs, PerfLog, About }
 
 /// DECK VIEW is a desktop row: the iPad always shows the whole deck and the
 /// phone has its two pages.
@@ -27,6 +29,7 @@ pub const MENU: &[(Setting, &str)] = &[
     (Setting::Light,        "LIGHT MODE"),
     (Setting::WaveColor,    "WAVEFORM COLOR"),
     (Setting::WavePosition, "WAVEFORM CURRENT POSITION"),
+    (Setting::DimPlayed, "ALWAYS DIM PLAYED WAVEFORM"),
     (Setting::Divisions,    "WAVEFORM DIVISIONS"),
     (Setting::DeckView,     "DECK VIEW"),
     (Setting::Stems,        "STEMS"),
@@ -48,6 +51,7 @@ pub const MENU: &[(Setting, &str)] = &[
     (Setting::Light,        "LIGHT MODE"),
     (Setting::WaveColor,    "WAVEFORM COLOR"),
     (Setting::WavePosition, "WAVEFORM CURRENT POSITION"),
+    (Setting::DimPlayed, "ALWAYS DIM PLAYED WAVEFORM"),
     (Setting::Divisions,    "WAVEFORM DIVISIONS"),
     (Setting::Stems,        "STEMS"),
     (Setting::Dvs,          "DVS"),
@@ -69,6 +73,7 @@ pub const MENU: &[(Setting, &str)] = &[
     (Setting::Light,        "LIGHT MODE"),
     (Setting::WaveColor,    "WAVEFORM COLOR"),
     (Setting::WavePosition, "WAVEFORM CURRENT POSITION"),
+    (Setting::DimPlayed, "ALWAYS DIM PLAYED WAVEFORM"),
     (Setting::Divisions,    "WAVEFORM DIVISIONS"),
     (Setting::Stems,        "STEMS"),
     (Setting::PerfLog,      "PERF LOG"),
@@ -113,13 +118,14 @@ impl Skin {
 pub enum WaveColor {
     Blue,
     Rgb,
+    RgbPlus,
     #[default]
     ThreeBand,
 }
 
 impl WaveColor {
     pub fn label(self) -> &'static str {
-        match self { WaveColor::Blue => "BLUE", WaveColor::Rgb => "RGB", WaveColor::ThreeBand => "3BAND" }
+        match self { WaveColor::Blue => "BLUE", WaveColor::Rgb => "RGB", WaveColor::RgbPlus => "RGB PLUS", WaveColor::ThreeBand => "3BAND" }
     }
 }
 
@@ -225,6 +231,7 @@ pub struct Settings {
     /// Waveform Current Position (CDJ-3000 screen): the playhead in the
     /// middle of the enlarged waveform, or towards its left.
     pub wave_position: WavePosition,
+    pub always_dim_played: bool,
     /// QUANTIZE's beat value (`QUANTIZE_VALUES`).
     pub quantize_beats: f32,
     /// BEAT JUMP's beat value (`BEAT_JUMP_VALUES`): the BEAT JUMP ◀ / ▶ keys
@@ -310,8 +317,8 @@ thread_local! {
 impl Default for Settings {
     fn default() -> Self {
         Self { auto_cue_level_db: -48.0, quantize: true, tempo_range: 0.16, player: 0, jog_vinyl: true, perf_log: false, skin: Skin::Cdj3000,
-               full_deck: cfg!(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")), wave_color: WaveColor::ThreeBand, divisions: Divisions::Phrase,
-               wave_position: WavePosition::Center, quantize_beats: 1.0, beat_jump_beats: 16.0, output_gain_db: 0.0, output_latency_ms: Default::default(), out_device: String::new(), latency_default_ms: 0.0, light: false, stems: true, dvs: crate::dvs::DvsMode::Off, dvs_status: "", seed: 0, phone: false }
+               full_deck: cfg!(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")), wave_color: WaveColor::Rgb, divisions: Divisions::Phrase,
+               wave_position: WavePosition::Left, always_dim_played: false, quantize_beats: 1.0, beat_jump_beats: 16.0, output_gain_db: 0.0, output_latency_ms: Default::default(), out_device: String::new(), latency_default_ms: 0.0, light: false, stems: true, dvs: crate::dvs::DvsMode::Off, dvs_status: "", seed: 0, phone: false }
     }
 }
 
@@ -395,6 +402,10 @@ impl Settings {
     }
 
     /// Step a setting through its choices (`dir` = ±1, wrapping) and persist.
+    pub fn dim_overview(&self, remain: bool) -> bool {
+        remain || self.always_dim_played
+    }
+
     pub fn cycle(&mut self, s: Setting, dir: i32) {
         *self = self.cycled(s, dir);
         log::info!("settings: {s:?} → {}", self.value(s));
@@ -414,6 +425,7 @@ impl Settings {
             Setting::Quantize     => c.quantize = !c.quantize,
             Setting::QuantizeBeats => c.quantize_beats = step(&QUANTIZE_VALUES, c.quantize_beats, dir),
             Setting::BeatJump     => c.beat_jump_beats = step(&BEAT_JUMP_VALUES, c.beat_jump_beats, dir),
+            Setting::DimPlayed => c.always_dim_played = !c.always_dim_played,
             Setting::WavePosition => c.wave_position = step(&[WavePosition::Center, WavePosition::Left], c.wave_position, dir),
             Setting::TempoRange   => c.tempo_range = step(&TEMPO_RANGES, c.tempo_range, dir),
             Setting::OutputGain   => c.output_gain_db = step(&OUTPUT_GAINS, c.output_gain_db, dir),
@@ -427,7 +439,7 @@ impl Settings {
             Setting::Skin if c.phone => {}
             Setting::Skin         => c.skin = step(&[Skin::Xdj1000Mk2, Skin::Cdj3000], c.skin, dir),
             Setting::DeckView     => c.full_deck = !c.full_deck,
-            Setting::WaveColor    => c.wave_color = step(&[WaveColor::Blue, WaveColor::Rgb, WaveColor::ThreeBand], c.wave_color, dir),
+            Setting::WaveColor    => c.wave_color = step(&[WaveColor::Blue, WaveColor::Rgb, WaveColor::RgbPlus, WaveColor::ThreeBand], c.wave_color, dir),
             Setting::Divisions    => c.divisions = step(&[Divisions::TimeScale, Divisions::Phrase], c.divisions, dir),
             Setting::Stems        => c.stems = !c.stems,
             Setting::Dvs          => c.dvs = step(&crate::dvs::DvsMode::ALL, c.dvs, dir),
@@ -446,6 +458,7 @@ impl Settings {
             Setting::Quantize     => if self.quantize { "ON".into() } else { "OFF".into() },
             Setting::QuantizeBeats => beats_text(self.quantize_beats),
             Setting::BeatJump     => format!("{}   (CALL/DELETE + BEAT JUMP)", beats_text(self.beat_jump_beats)),
+            Setting::DimPlayed => if self.always_dim_played { "ON" } else { "OFF" }.into(),
             Setting::WavePosition => self.wave_position.label().into(),
             Setting::TempoRange   => Self::range_label(self.tempo_range),
             Setting::OutputLatency => format!("{:+.0} ms   ◀ ▶", self.latency_ms()),
@@ -641,6 +654,29 @@ mod tests {
         // Saved and read back with the other settings.
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.skin, Skin::Cdj3000);
+    }
+
+    #[test]
+    fn rgb_plus_waveform_choice() {
+        let mut cfg = Settings::default();
+        cfg.wave_color = WaveColor::Rgb;
+        let plus = cfg.cycled(Setting::WaveColor, 1);
+        assert_eq!(plus.wave_color.label(), "RGB PLUS");
+        assert_eq!(plus.cycled(Setting::WaveColor, -1).wave_color.label(), "RGB");
+        assert_eq!(plus.cycled(Setting::WaveColor, 1).wave_color.label(), "3BAND");
+    }
+
+    #[test]
+    fn dim_played_overview_choice() {
+        let mut cfg = Settings::default();
+        assert!(MENU.iter().any(|(s,_)| matches!(s, Setting::DimPlayed)));
+        for enabled in [false, true, false] {
+            for remain in [false,true] {
+                assert_eq!(cfg.dim_overview(remain), remain || enabled);
+            }
+            assert_eq!(cfg.value(Setting::DimPlayed), if enabled { "ON" } else { "OFF" });
+            cfg.cycle(Setting::DimPlayed, 1);
+        }
     }
 
     #[test]
